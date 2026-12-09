@@ -302,7 +302,7 @@ def carousel(design, outdir):
     """Carrusel 1080x1350: {"slides":[{"bg","kicker","title":[[t,color]],"body":["línea",...],"image","credit"}]}"""
     os.makedirs(outdir, exist_ok=True)
     CH = 1350
-    f_t, f_k, f_b, f_h, f_c = font(SERIF, 92), font(SANS, 46, 500), font(SANS, 46, 400), font(SANS, 30, 600), font(SANS, 26, 400)
+    f_t, f_k, f_b, f_h, f_c = font(SERIF, 118), font(SANS, 52, 500), font(SANS, 54, 400), font(SANS, 32, 600), font(SANS, 26, 400)
     scratch = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     slides = design["slides"]
     for i, sl in enumerate(slides):
@@ -324,12 +324,12 @@ def carousel(design, outdir):
         bl = []
         for b in sl.get("body", []):
             bl += wrap_runs(scratch, [[b, "b"]], f_b, 880) + [[]]
-        total = (70 if sl.get("kicker") else 0) + len(tl) * 104 + (40 if bl else 0) + len(bl) * 62
+        total = (86 if sl.get("kicker") else 0) + len(tl) * 130 + (56 if bl else 0) + len(bl) * 72
         y = max(y, y + (1230 - y - total) // 2)
         if sl.get("kicker"):
-            draw_runs(img, [[(w, "b") for w in sl["kicker"].split()]], f_k, y, 60, colors=colmap); y += 70
-        draw_runs(img, tl, f_t, y, 104, colors=colmap); y += len(tl) * 104 + 40
-        draw_runs(img, bl, f_b, y, 62, colors=colmap)
+            draw_runs(img, [[(w, "b") for w in sl["kicker"].split()]], f_k, y, 66, colors=colmap); y += 86
+        draw_runs(img, tl, f_t, y, 130, colors=colmap); y += len(tl) * 130 + 56
+        draw_runs(img, bl, f_b, y, 72, colors=colmap)
         foot = f"{i + 1}/{len(slides)}" + ("   ·   Desliza →" if i == 0 else "")
         fw = d.textlength(foot, font=f_h)
         ImageDraw.Draw(img).text(((W - fw) / 2, 1268), foot, font=f_h, fill=fg + (255,))
