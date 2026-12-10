@@ -16,7 +16,9 @@ DIR = os.path.expanduser(os.environ.get("IMG_DIR", "~/ig-imagenes/salida"))
 BASE = os.environ.get("IMG_BASE", "").rstrip("/")          # p. ej. https://macmai.taild90d48.ts.net/img
 CMD = os.environ.get("IMG_CMD", "mflux-generate-z-image-turbo")
 PASOS = int(os.environ.get("IMG_PASOS", "9"))
-CUANT = os.environ.get("IMG_CUANT", "8")
+# Pesos ya comprimidos (5,9 GB). Sin --model, mflux bajaba los originales (31 GB) y necesitaba ~26 GB de memoria.
+MODELO = os.environ.get("IMG_MODELO", "mflux-community/z-image-turbo-mflux-q4")
+MODELO_BASE = os.environ.get("IMG_MODELO_BASE", "z-image-turbo")
 ESPERA = float(os.environ.get("IMG_ESPERA", "45"))         # cuánto espera una llamada antes de decir «en curso»
 LIMITE_S = int(os.environ.get("IMG_LIMITE_S", "900"))      # tope por imagen
 DIAS = float(os.environ.get("IMG_DIAS", "1"))               # las imágenes se borran solas al cabo de 1 día
@@ -53,8 +55,9 @@ def _obrero():
         try:
             with open(t["log"], "w") as lg:
                 extra = ["--low-ram", "--mlx-cache-limit-gb", "2"] if t.get("ahorro") else []
-                r = subprocess.run([CMD, "--prompt", t["prompt"], "--width", str(t["ancho"]), "--height", str(t["alto"]),
-                                    "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida] + extra,
+                r = subprocess.run([CMD, "--model", MODELO, "--base-model", MODELO_BASE, "--prompt", t["prompt"],
+                                    "--width", str(t["ancho"]), "--height", str(t["alto"]),
+                                    "--seed", str(t["seed"]), "--steps", str(PASOS), "--output", salida] + extra,
                                    stdout=lg, stderr=subprocess.STDOUT, timeout=LIMITE_S)
             if r.returncode == 0 and os.path.exists(salida) and os.path.getsize(salida) > 1000:
                 t["estado"] = "lista"
@@ -160,7 +163,7 @@ def _mac():
 
 def estado():
     ruta = shutil.which(CMD) or (CMD if os.path.exists(CMD) else None)
-    return {"mac": _mac(),"servicio": "ok", "generador": "mflux · Z-Image Turbo", "instalado": bool(ruta),
+    return {"mac": _mac(),"servicio": "ok", "generador": "mflux · " + MODELO, "instalado": bool(ruta),
             "en_cola_o_generando": sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")),
             "hechas_desde_el_arranque": sum(1 for t in trabajos.values() if t["estado"] == "lista"),
             "ultimo_error": next((t.get("error") for t in reversed(list(trabajos.values())) if t["estado"] == "error"), None),

@@ -27,13 +27,34 @@ CMD="$(command -v mflux-generate-z-image-turbo || true)"
 PY="$(uv tool dir)/mflux/bin/python"
 [ -x "$PY" ] || { echo "No encuentro el Python de mflux en $(uv tool dir)."; exit 1; }
 
-if [ -s "$DIR/prueba.png" ]; then
-  echo "2/6 La imagen de prueba ya se hizo en una instalación anterior: me la salto."
+MODELO="mflux-community/z-image-turbo-mflux-q4"
+HUB="$HOME/.cache/huggingface/hub"
+# Si el servicio está en marcha, se para mientras se cambia el modelo
+launchctl bootout "gui/$(id -u)/$ETIQUETA" >/dev/null 2>&1 || true
+
+# La primera instalación bajó los pesos ORIGINALES (31 GB), que además piden ~26 GB de memoria.
+# Ya no se usan: se cambia a los comprimidos (5,9 GB).
+if [ -d "$HUB/models--Tongyi-MAI--Z-Image-Turbo" ]; then
+  OTROS=$(ls -d "$HUB"/models--* 2>/dev/null | grep -v 'models--Tongyi-MAI--Z-Image-Turbo' | grep -v 'models--mflux-community--z-image-turbo-mflux-q4' || true)
+  if [ -z "$OTROS" ] && [ ! -d "$HUB/models--mflux-community--z-image-turbo-mflux-q4" ]; then
+    echo
+    echo "Hay un modelo grande que ya no hace falta:"; du -sh "$HUB" 2>/dev/null || true
+    read -r -p "¿Borrarlo para recuperar ese espacio? No se recupera, pero tampoco se va a usar (s/n): " R
+    case "$R" in s|S|si|sí|SI|Sí) rm -rf "$HUB/models--Tongyi-MAI--Z-Image-Turbo" "$HUB/blobs"; echo "Borrado.";; *) echo "No se ha borrado.";; esac
+  else
+    echo "Aviso: en $HUB hay más modelos; no borro nada por mi cuenta. El grande es models--Tongyi-MAI--Z-Image-Turbo."
+  fi
+fi
+
+if [ -f "$DIR/.modelo-q4" ]; then
+  echo "2/6 El modelo comprimido ya está descargado y probado: me salto la prueba."
 else
-  echo "2/6 Imagen de prueba (la primera vez descarga el modelo: paciencia, son varios GB)…"
-  time "$CMD" --prompt "storybook gouache illustration of a Basque farmhouse on green hills with a few sheep, warm evening light, soft textures" \
-    --width 1024 --height 832 --seed 7 --steps 9 -q 8 --output "$DIR/prueba.png"
+  echo "2/6 Imagen de prueba con el modelo comprimido (descarga 5,9 GB la primera vez)…"
+  time "$CMD" --model "$MODELO" --base-model z-image-turbo \
+    --prompt "storybook gouache illustration of a Basque farmhouse on green hills with a few sheep, warm evening light, soft textures" \
+    --width 896 --height 720 --seed 7 --steps 9 --output "$DIR/prueba.png"
   [ -s "$DIR/prueba.png" ] || { echo "La prueba no ha generado imagen."; exit 1; }
+  touch "$DIR/.modelo-q4"
   open "$DIR/prueba.png" || true
 fi
 
