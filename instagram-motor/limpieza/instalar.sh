@@ -20,7 +20,7 @@ RED=$(docker inspect "$PZ" --format '{{range $k,$v := .NetworkSettings.Networks}
 [ -n "$DBURL" ] && [ -n "$RED" ] || { echo "No he podido leer la configuración de Postiz."; exit 1; }
 echo "Postiz: $PZ · carpeta de archivos: $SUBIDAS"
 
-if [ -f "$(dirname "$0")/limpiar.py" ]; then cp "$(dirname "$0")/limpiar.py" "$DIR/"; else curl -fsSL "$BASE/limpiar.py" -o "$DIR/limpiar.py"; fi
+if [ -f "$(dirname "$0")/limpiar.py" ]; then cp "$(dirname "$0")/limpiar.py" "$DIR/"; else curl -fsSL "$BASE/limpiar.py?t=$(date +%s)" -o "$DIR/limpiar.py"; fi
 cat > "$DIR/Dockerfile" <<'EOF'
 FROM python:3.12-alpine
 RUN pip install --no-cache-dir "pg8000>=1.30,<2"

@@ -27,8 +27,8 @@ echo "2/5 Descargando el servicio…"
 if [ -f "$(dirname "$0")/servidor.py" ] && [ -f "$(dirname "$0")/Dockerfile" ]; then
   cp "$(dirname "$0")/servidor.py" "$(dirname "$0")/Dockerfile" "$DIR/"
 else
-  curl -fsSL "$BASE/servidor.py" -o "$DIR/servidor.py"
-  curl -fsSL "$BASE/Dockerfile" -o "$DIR/Dockerfile"
+  curl -fsSL "$BASE/servidor.py?t=$(date +%s)" -o "$DIR/servidor.py"
+  curl -fsSL "$BASE/Dockerfile?t=$(date +%s)" -o "$DIR/Dockerfile"
 fi
 
 # El secreto se crea aquí y se queda aquí (si ya existía, se conserva para no cambiar la dirección)
