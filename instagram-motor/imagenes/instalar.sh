@@ -58,6 +58,17 @@ else
   open "$DIR/prueba.png" || true
 fi
 
+# Voz: mlx-audio y la muestra de Maitane convertida a WAV (si la hay)
+if [ -f "$DIR/voz/muestra.m4a" ] || [ -f "$DIR/voz/muestra.wav" ]; then
+  echo "    Preparando la voz (mlx-audio)…"
+  uv tool install --upgrade mlx-audio >/dev/null 2>&1 || uv tool install --upgrade mlx-audio
+  if [ -f "$DIR/voz/muestra.m4a" ]; then
+    afconvert -f WAVE -d LEI16@24000 -c 1 "$DIR/voz/muestra.m4a" "$DIR/voz/muestra.wav" && echo "    Muestra de voz lista."
+  fi
+fi
+VOZ_CMD="$(command -v mlx_audio.tts.generate || true)"
+[ -n "$VOZ_CMD" ] || VOZ_CMD="$HOME/.local/bin/mlx_audio.tts.generate"
+
 echo "3/6 Descargando el servicio…"
 curl -fsSL "$BASE/servidor.py?t=$(date +%s)" -o "$DIR/servidor.py.nuevo" && mv -f "$DIR/servidor.py.nuevo" "$DIR/servidor.py"
 echo "    Versión del servicio: $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/servidor.py")"
@@ -91,6 +102,8 @@ cat > "$PLIST" <<EOF
     <key>IMG_PUERTO</key><string>$PUERTO</string>
     <key>IMG_DIR</key><string>$DIR/salida</string>
     <key>IMG_CMD</key><string>$CMD</string>
+    <key>IMG_VOZ_CMD</key><string>$VOZ_CMD</string>
+    <key>IMG_VOZ_DIR</key><string>$DIR/voz</string>
     <key>IMG_BASE</key><string>https://$HOST/img</string>
     <key>PATH</key><string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin</string>
     <key>HOME</key><string>$HOME</string>

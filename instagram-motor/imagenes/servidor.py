@@ -11,7 +11,7 @@ import hmac, html, json, os, queue, random, re, secrets, shutil, subprocess, sys
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3"
+VERSION = "1.4"
 SECRETO = os.environ.get("IMG_SECRETO", "")
 PUERTO = int(os.environ.get("IMG_PUERTO", "8766"))
 DIR = os.path.expanduser(os.environ.get("IMG_DIR", "~/ig-imagenes/salida"))
@@ -23,6 +23,10 @@ MODELO = os.environ.get("IMG_MODELO", "mflux-community/z-image-turbo-mflux-q4")
 MODELO_BASE = os.environ.get("IMG_MODELO_BASE", "z-image-turbo")
 ESPERA = float(os.environ.get("IMG_ESPERA", "45"))         # cuánto espera una llamada antes de decir «en curso»
 LIMITE_S = int(os.environ.get("IMG_LIMITE_S", "900"))      # tope por imagen
+VOZ_CMD = os.environ.get("IMG_VOZ_CMD", "mlx_audio.tts.generate")
+VOZ_DIR = os.path.expanduser(os.environ.get("IMG_VOZ_DIR", "~/ig-imagenes/voz"))   # muestra.wav + muestra.txt (la voz de Maitane)
+VOZ_MODELO = os.environ.get("IMG_VOZ_MODELO", "mlx-community/chatterbox-multilingual-v3")
+VOZ_ORGS = ("mlx-community/", "software-mansion/", "nativ-community/")
 DIAS = float(os.environ.get("IMG_DIAS", "1"))               # las imágenes se borran solas al cabo de 1 día
 MAX_COLA = 4
 
@@ -54,6 +58,12 @@ def _obrero():
         t["estado"], t["inicio"] = "generando", time.time()
         salida = os.path.join(DIR, t["archivo"])
         t["log"] = os.path.join(DIR, tid + ".log")  # lo que va diciendo mflux (pasos, errores)
+        if t.get("tipo") == "voz":
+            _hacer_voz(tid, t)
+            t["segundos"] = round(time.time() - t["inicio"], 1)
+            t["fin"].set()
+            _limpiar()
+            continue
         try:
             with open(t["log"], "w") as lg:
                 extra = ["--low-ram", "--mlx-cache-limit-gb", "2"] if t.get("ahorro") else []
@@ -85,6 +95,72 @@ def _cola_log(t, n=300):
         return ""
 
 
+def _hacer_voz(tid, t):
+    """Lee un texto con la voz de la muestra (clonada en local con mlx-audio)."""
+    pref = t["archivo"][:-4]
+    cmd = [VOZ_CMD, "--model", t["modelo"], "--text", t["prompt"], "--ref_audio", os.path.join(VOZ_DIR, "muestra.wav"),
+           "--lang_code", t["idioma"], "--output_path", DIR, "--file_prefix", pref, "--audio_format", "wav", "--join_audio"]
+    try:
+        with open(os.path.join(VOZ_DIR, "muestra.txt"), encoding="utf-8") as f:
+            ref = f.read().strip()
+        if ref:
+            cmd += ["--ref_text", ref]
+    except Exception:
+        pass
+    if t.get("velocidad"):
+        cmd += ["--speed", str(t["velocidad"])]
+    try:
+        with open(t["log"], "w") as lg:
+            r = subprocess.run(cmd, stdout=lg, stderr=subprocess.STDOUT, timeout=LIMITE_S)
+        hechos = sorted(f for f in os.listdir(DIR) if f.startswith(pref) and f.endswith(".wav"))
+        if r.returncode == 0 and hechos:
+            if hechos[0] != t["archivo"]:
+                os.replace(os.path.join(DIR, hechos[0]), os.path.join(DIR, t["archivo"]))
+            t["estado"] = "lista"
+        else:
+            t["estado"], t["error"] = "error", (_cola_log(t, 500) or "sin salida")
+    except subprocess.TimeoutExpired:
+        t["estado"], t["error"] = "error", f"Tardó más de {LIMITE_S} s. Último aviso: {_cola_log(t)}"
+    except FileNotFoundError:
+        t["estado"], t["error"] = "error", "No encuentro mlx-audio en este Mac (vuelve a lanzar instalar.sh)"
+    except Exception as e:
+        t["estado"], t["error"] = "error", type(e).__name__
+
+
+def generar_voz(texto, modelo=None, idioma="es", velocidad=None, texto_muestra=None):
+    texto = re.sub(r"\s+", " ", str(texto or "")).strip()
+    if not 2 <= len(texto) <= 900:
+        raise ValueError("El texto tiene que tener entre 2 y 900 caracteres (una escena cada vez).")
+    modelo = str(modelo or VOZ_MODELO)
+    if not (re.fullmatch(r"[\w.-]+/[\w.-]+", modelo) and modelo.startswith(VOZ_ORGS)):
+        raise ValueError("Modelo de voz no permitido.")
+    idioma = str(idioma or "es")
+    if not re.fullmatch(r"[A-Za-z_-]{2,12}", idioma):
+        raise ValueError("Idioma no válido.")
+    if texto_muestra:
+        os.makedirs(VOZ_DIR, exist_ok=True)
+        with open(os.path.join(VOZ_DIR, "muestra.txt"), "w", encoding="utf-8") as f:
+            f.write(str(texto_muestra).strip()[:1000])
+    if not os.path.exists(os.path.join(VOZ_DIR, "muestra.wav")):
+        raise ValueError("Falta la muestra de voz (~/ig-imagenes/voz/muestra.wav). Vuelve a lanzar instalar.sh.")
+    try:
+        velocidad = float(velocidad) if velocidad else None
+        if velocidad and not 0.6 <= velocidad <= 1.6:
+            velocidad = None
+    except Exception:
+        velocidad = None
+    with _lock:
+        if sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")) >= MAX_COLA:
+            raise ValueError("Hay demasiados trabajos en cola. Espera a que terminen.")
+        tid = secrets.token_hex(6)
+        trabajos[tid] = {"tipo": "voz", "prompt": texto, "modelo": modelo, "idioma": idioma, "velocidad": velocidad,
+                         "ancho": 0, "alto": 0, "seed": 0, "archivo": secrets.token_hex(16) + ".wav",
+                         "estado": "en_cola", "fin": threading.Event()}
+        cola.put(tid)
+    trabajos[tid]["fin"].wait(ESPERA)
+    return _vista(tid)
+
+
 def _vista(tid):
     t = trabajos.get(tid)
     if not t:
@@ -93,7 +169,8 @@ def _vista(tid):
     if t["estado"] == "lista":
         out["url"] = f"{BASE}/f/{t['archivo']}"
         out["segundos"] = t.get("segundos")
-        out["nota"] = "Imagen generada con IA en el Mac de Maitane. Mírala antes de usarla y dilo en el pie."
+        out["nota"] = ("Voz de Maitane generada con IA en su Mac. Dilo en el pie." if t.get("tipo") == "voz"
+                       else "Imagen generada con IA en el Mac de Maitane. Mírala antes de usarla y dilo en el pie.")
     elif t["estado"] == "error":
         out["error"] = t.get("error")
     else:
@@ -266,6 +343,15 @@ HERRAMIENTAS = [
          "consulta": {"type": "string", "description": "Qué buscar, corto y concreto (p. ej. «Puente Bizkaia Portugalete», «txalaparta»)"},
          "cuantas": {"type": "integer", "description": "Cuántas fotos traer, de 1 a 6 (por defecto 4)"}},
          "required": ["consulta"], "additionalProperties": False}},
+    {"name": "generar_voz",
+     "description": "Lee un texto con la voz de Maitane (clonada en su Mac a partir de su muestra) y devuelve la dirección de un WAV. Una escena cada vez (hasta 900 caracteres). Si no ha terminado devuelve un trabajo para consultar_imagen, que también sirve para la voz.",
+     "inputSchema": {"type": "object", "properties": {
+         "texto": {"type": "string", "description": "Lo que tiene que decir, escrito como suena"},
+         "modelo": {"type": "string", "description": "Modelo de voz (opcional; por defecto el elegido por Maitane)"},
+         "idioma": {"type": "string", "description": "Código de idioma para el modelo (por defecto es)"},
+         "velocidad": {"type": "number", "description": "Velocidad, de 0.6 a 1.6 (opcional)"},
+         "texto_muestra": {"type": "string", "description": "Solo la primera vez: lo que dice la grabación de muestra, palabra por palabra"}},
+         "required": ["texto"], "additionalProperties": False}},
     {"name": "consultar_imagen", "description": "Consulta un trabajo de generar_imagen que seguía en curso; cuando está lista devuelve su dirección.",
      "inputSchema": {"type": "object", "properties": {"trabajo": {"type": "string"}}, "required": ["trabajo"], "additionalProperties": False}},
 ]
@@ -279,6 +365,8 @@ def llamar(nombre, a):
         return generar(a.get("prompt"), a.get("ancho", 896), a.get("alto", 720), a.get("seed"), a.get("ahorro", False))
     if nombre == "buscar_fotos":
         return buscar_fotos(a.get("consulta"), a.get("cuantas", 4))
+    if nombre == "generar_voz":
+        return generar_voz(a.get("texto"), a.get("modelo"), a.get("idioma", "es"), a.get("velocidad"), a.get("texto_muestra"))
     if nombre == "consultar_imagen":
         return consultar(a.get("trabajo", ""))
     raise ValueError(f"Herramienta desconocida: {nombre}")
@@ -332,12 +420,12 @@ class Peticion(BaseHTTPRequestHandler):
         ruta = self.path.split("?")[0]
         if ruta.rstrip("/").endswith("/salud"):
             return self._fin(200, b"ok", "text/plain")
-        m = re.search(r"/f/([0-9a-f]{32}\.(?:png|jpg))$", ruta)  # las imágenes se sirven por nombre aleatorio, sin el secreto
+        m = re.search(r"/f/([0-9a-f]{32}\.(?:png|jpg|wav))$", ruta)  # las imágenes se sirven por nombre aleatorio, sin el secreto
         if m:
             p = os.path.join(DIR, m.group(1))
             if os.path.isfile(p):
                 with open(p, "rb") as f:
-                    return self._fin(200, f.read(), "image/png" if p.endswith(".png") else "image/jpeg")
+                    return self._fin(200, f.read(), {"png": "image/png", "jpg": "image/jpeg", "wav": "audio/wav"}[p.rsplit(".", 1)[1]])
             return self._fin(404)
         self._fin(405 if self._autorizado() else 404)
 
