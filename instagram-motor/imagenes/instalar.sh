@@ -7,7 +7,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"
 DIR="$HOME/ig-imagenes"
-BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/main/instagram-motor/imagenes"
+BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/${IG_REF:-main}/instagram-motor/imagenes"
 PUERTO=8766
 ETIQUETA="com.nojabeach.ig-imagenes"
 PLIST="$HOME/Library/LaunchAgents/$ETIQUETA.plist"

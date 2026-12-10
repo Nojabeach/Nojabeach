@@ -7,7 +7,7 @@
 set -euo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
 DIR="$HOME/ig-comentarios"
-BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/main/instagram-motor/comentarios"
+BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/${IG_REF:-main}/instagram-motor/comentarios"
 PUERTO=8765
 mkdir -p "$DIR"; chmod 700 "$DIR"
 

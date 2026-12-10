@@ -5,7 +5,7 @@
 set -euo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
 DIR="$HOME/ig-limpieza"
-BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/main/instagram-motor/limpieza"
+BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/${IG_REF:-main}/instagram-motor/limpieza"
 mkdir -p "$DIR"; chmod 700 "$DIR"
 docker info >/dev/null 2>&1 || { echo "Docker no está arrancado."; exit 1; }
 
