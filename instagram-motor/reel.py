@@ -6,6 +6,8 @@ El JSON lleva: {"scenes":[{"bg":"dark|cream|green|blue","kicker":"...",
   "title":[["texto","color"],...], "note":"texto pequeño opcional",
   "voice":"texto para la voz (euskera escrito como suena)",
   "subs":"texto de subtítulos con la grafía correcta"}], "footer":"aviso final"}
+Extras por escena (opcionales): "number": {"value": 10, "prefix": "", "suffix": ""} cifra grande que cuenta hacia arriba;
+"bullets": ["uno", "dos", ...] lista que entra al ritmo de la voz (hasta 10); "still": true para que la foto no se mueva.
 """
 import json, math, os, re, subprocess, sys, wave
 import numpy as np
@@ -144,6 +146,47 @@ def photo(path, w, h, r=36, cache=True):
     return _PH[k]
 
 
+_KB, _MASK, _FONDO = {}, {}, {}
+
+
+def kenburns(path, w, h, r, prog, quieto=False):
+    """Foto recortada a w x h que se acerca muy despacio (prog de 0 a 1). Da vida a una imagen fija."""
+    k = (path, w, h)
+    if k not in _KB:
+        im = Image.open(path).convert("RGB")
+        bw, bh = math.ceil(w * 1.08), math.ceil(h * 1.08)
+        sc = max(bw / im.width, bh / im.height)
+        im = im.resize((math.ceil(im.width * sc), math.ceil(im.height * sc)), Image.LANCZOS)
+        x, y = (im.width - bw) // 2, (im.height - bh) // 2
+        _KB[k] = im.crop((x, y, x + bw, y + bh))
+    base = _KB[k]
+    z = 1.0 if quieto else 1.0 + 0.08 * max(0.0, min(1.0, prog))
+    cw, ch = base.width / z, base.height / z
+    x0, y0 = (base.width - cw) / 2, (base.height - ch) * 0.45
+    im = base.resize((w, h), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch)).convert("RGBA")
+    if r:
+        if (w, h, r) not in _MASK:
+            m = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(m).rounded_rectangle([0, 0, w - 1, h - 1], r, fill=255)
+            _MASK[(w, h, r)] = m
+        im.putalpha(_MASK[(w, h, r)])
+    return im
+
+
+def fondo(nombre):
+    """Fondo de la marca con un degradado suave (más luz arriba a la izquierda) en vez de color plano."""
+    if nombre not in _FONDO:
+        c = np.array(PAL[nombre], dtype=np.float32)
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        d = np.sqrt(((xx - W * 0.2) / W) ** 2 + ((yy - H * 0.18) / H) ** 2)
+        luz = np.clip(1.0 - d / 0.95, 0, 1)[..., None]
+        sube = 26 if nombre != "cream" else 10
+        baja = 0.90 if nombre != "cream" else 0.965
+        arr = np.clip(c * (baja + (1 - baja) * luz) + sube * luz ** 2, 0, 255).astype(np.uint8)
+        _FONDO[nombre] = Image.fromarray(arr, "RGB").convert("RGBA")
+    return _FONDO[nombre]
+
+
 def ease(x):
     x = max(0.0, min(1.0, x))
     return 1 - (1 - x) ** 3
@@ -179,6 +222,9 @@ def render(design, out_path):
     f_sub = font(SANS, 54, 700)
     f_handle = font(SANS, 30, 600)
     f_foot = font(SANS, 30, 400)
+    f_pill = font(SANS, 36, 700)
+    f_num = font(SERIF, 300)
+    f_bul = font(SANS, 60, 600)
     scratch = ImageDraw.Draw(Image.new("RGB", (10, 10)))
 
     prepared = []
@@ -211,11 +257,12 @@ def render(design, out_path):
         bgname = s.get("bg", "dark")
         bg = PAL[bgname]
         light = bgname == "cream"
-        img = Image.new("RGBA", (W, H), bg + (255,))
+        img = fondo(bgname).copy()
+        prog = (t - p["start"]) / max(0.1, p["end"] - p["start"])
         if s.get("bg_image"):  # foto a sangre, oscurecida para que se lea el título
             light = False
-            img.alpha_composite(photo(s["bg_image"], W, H, r=0))
-            img.alpha_composite(Image.new("RGBA", (W, H), PAL["dark"] + (150,)))
+            img.alpha_composite(kenburns(s["bg_image"], W, H, 0, prog, s.get("still")))
+            img.alpha_composite(Image.new("RGBA", (W, H), PAL["dark"] + (178,)))
         d = ImageDraw.Draw(img)
         fg = PAL["ink"] if light else PAL["cream"]
         colmap = {"main": PAL["green"] if light else PAL["cream"], "accent": PAL["orange"], "soft": PAL["sage"] if not light else PAL["green"]}
@@ -239,7 +286,7 @@ def render(design, out_path):
             if p.get("clip"):
                 ph = photo(p["clip"][min(len(p["clip"]) - 1, max(0, int((t - p["start"]) * FPS)))], 880, 720, cache=False)
             else:
-                ph = photo(s["image"], 880, 720)
+                ph = kenburns(s["image"], 880, 720, 36, prog, s.get("still"))
             lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); lay.paste(ph, (100, 290), ph)
             a0 = ease(lt / 0.4)
             if a0 < 1:
@@ -250,10 +297,45 @@ def render(design, out_path):
             top = 1200 if kicker else 1110
             note = None
             sub_y = max(1540, top + block_h + 40)  # con 3 líneas de título, los subtítulos bajan
+        numero, vinetas = s.get("number"), s.get("bullets")
+        if not (s.get("image") or p.get("clip")):
+            if numero:
+                top = 930 - block_h // 2
+            elif vinetas:
+                top = 470
         if kicker:
             a = ease(lt / 0.3)
-            draw_runs(img, [[(w, "k") for w in kicker.split()]], f_kick, top - 110, 60, alpha=a, colors={"k": fg})
+            kt = kicker.upper()
+            kw = d.textlength(kt, font=f_pill)
+            ky = top - 120 if not (numero and not (s.get("image") or p.get("clip"))) else top - 60 - 300 - 96
+            lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); ld = ImageDraw.Draw(lay)
+            ld.rounded_rectangle([(W - kw) / 2 - 34, ky, (W + kw) / 2 + 34, ky + 66], 33, fill=(PAL["green"] if light else PAL["cream"]) + (int(255 * a),))
+            ld.text(((W - kw) / 2, ky + 13), kt, font=f_pill, fill=(PAL["cream"] if light else PAL["ink"]) + (int(255 * a),))
+            img.alpha_composite(lay); d = ImageDraw.Draw(img)
+        if numero and not (s.get("image") or p.get("clip")):  # cifra grande que cuenta hacia arriba
+            val = numero.get("value", 0) if isinstance(numero, dict) else numero
+            pre = numero.get("prefix", "") if isinstance(numero, dict) else ""
+            suf = numero.get("suffix", "") if isinstance(numero, dict) else ""
+            e = ease(lt / 1.0)
+            cur_v = val * e if abs(val) < 1000 else val * (0.9 + 0.1 * e)  # las cifras grandes (y los años) no arrancan de cero
+            if not float(val).is_integer():
+                num = f"{cur_v:.1f}".replace(".", ",")
+            elif abs(val) >= 10000:
+                num = f"{cur_v:,.0f}".replace(",", ".")  # en castellano, punto de millar solo a partir de cinco cifras
+            else:
+                num = f"{cur_v:.0f}"
+            txt = pre + num + suf
+            nw = d.textlength(txt, font=f_num)
+            fn = f_num if nw <= 960 else font(SERIF, int(300 * 960 / nw))
+            nw = d.textlength(txt, font=fn)
+            d.text(((W - nw) / 2, top - 60 - fn.size), txt, font=fn, fill=PAL["orange"] + (255,))
         a = ease((lt - 0.08) / 0.45)
+        if s.get("bg_image") and p["lines"]:  # caja oscura detrás del título, como en las portadas de siempre
+            wmax = max(d.textlength(" ".join(w for w, _ in l), font=p["ft"]) for l in p["lines"])
+            lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            ImageDraw.Draw(lay).rounded_rectangle([(W - wmax) / 2 - 44, top - 14, (W + wmax) / 2 + 44, top + block_h + 34], 34,
+                                                  fill=PAL["dark"] + (int(205 * a),))
+            img.alpha_composite(lay)
         draw_runs(img, p["lines"], p["ft"], top, lh, alpha=a, dy=int((1 - a) * 46), colors=colmap)
         if note:
             a2 = ease((lt - 0.45) / 0.4)
@@ -265,6 +347,26 @@ def render(design, out_path):
                                  fill=(PAL["cream"] if not light else PAL["green"]) + (int(255 * a2),))
             img.alpha_composite(layer)
             draw_runs(img, nl, f_note, ny, 62, alpha=a2, colors={"n": PAL["green"] if not light else PAL["cream"]})
+        if vinetas and not (s.get("image") or p.get("clip")):
+            n = len(vinetas)
+            cols = 2 if n > 5 else 1
+            filas = math.ceil(n / cols)
+            dur_v = max(0.6, p["end"] - p["start"] - 0.4)
+            y0v = top + block_h + 70
+            paso = min(104, (1290 - y0v) // max(1, filas))
+            fv = f_bul if paso >= 90 else font(SANS, 46, 600)
+            anchos = [d.textlength(str(v), font=fv) for v in vinetas]
+            colw = (max(anchos) + 70) if cols == 1 else 450
+            x_ini = (W - colw * cols) / 2 + (0 if cols == 1 else 10)
+            lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); ld = ImageDraw.Draw(lay)
+            for i, v in enumerate(vinetas):
+                av = ease((lt - 0.25 - dur_v * 0.82 * i / n) / 0.25)
+                if av <= 0:
+                    continue
+                cx, fy = x_ini + (i // filas) * colw, y0v + (i % filas) * paso
+                ld.ellipse([cx, fy + fv.size * 0.42, cx + 22, fy + fv.size * 0.42 + 22], fill=PAL["orange"] + (int(255 * av),))
+                ld.text((cx + 46, fy + int((1 - av) * 14)), str(v), font=fv, fill=fg + (int(255 * av),))
+            img.alpha_composite(lay); d = ImageDraw.Draw(img)
         # subtítulos con resaltado
         cur = None
         for ch in p["chunks"]:
@@ -292,6 +394,11 @@ def render(design, out_path):
             a3 = ease((t - p["start"] - 0.6) / 0.5)
             fl = wrap_runs(scratch, [[design["footer"], "f"]], f_foot, 900)
             draw_runs(img, fl, f_foot, 1560, 42, alpha=a3 * 0.8, colors={"f": fg})
+        # barra de progreso (cuánto queda del reel)
+        ov = Image.new("RGBA", img.size, (0, 0, 0, 0)); od = ImageDraw.Draw(ov)
+        od.rounded_rectangle([90, 128, W - 90, 136], 4, fill=(110, 110, 110, 90) if light else (255, 255, 255, 46))
+        od.rounded_rectangle([90, 128, 90 + max(8, (W - 180) * min(1.0, t / total)), 136], 4, fill=PAL["orange"] + (235,))
+        img.alpha_composite(ov)
         # fundido corto entre escenas
         fade = min(1.0, lt / 0.16) if k else 1.0
         if fade < 1.0:
