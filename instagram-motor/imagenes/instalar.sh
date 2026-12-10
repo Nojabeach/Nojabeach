@@ -27,11 +27,15 @@ CMD="$(command -v mflux-generate-z-image-turbo || true)"
 PY="$(uv tool dir)/mflux/bin/python"
 [ -x "$PY" ] || { echo "No encuentro el Python de mflux en $(uv tool dir)."; exit 1; }
 
-echo "2/6 Imagen de prueba (la primera vez descarga el modelo: paciencia, son varios GB)…"
-"$CMD" --prompt "storybook gouache illustration of a Basque farmhouse on green hills with a few sheep, warm evening light, soft textures" \
-  --width 1024 --height 832 --seed 7 --steps 9 -q 8 --output "$DIR/prueba.png"
-[ -s "$DIR/prueba.png" ] || { echo "La prueba no ha generado imagen."; exit 1; }
-open "$DIR/prueba.png" || true
+if [ -s "$DIR/prueba.png" ]; then
+  echo "2/6 La imagen de prueba ya se hizo en una instalación anterior: me la salto."
+else
+  echo "2/6 Imagen de prueba (la primera vez descarga el modelo: paciencia, son varios GB)…"
+  time "$CMD" --prompt "storybook gouache illustration of a Basque farmhouse on green hills with a few sheep, warm evening light, soft textures" \
+    --width 1024 --height 832 --seed 7 --steps 9 -q 8 --output "$DIR/prueba.png"
+  [ -s "$DIR/prueba.png" ] || { echo "La prueba no ha generado imagen."; exit 1; }
+  open "$DIR/prueba.png" || true
+fi
 
 echo "3/6 Descargando el servicio…"
 if [ -f "$(dirname "$0")/servidor.py" ]; then cp "$(dirname "$0")/servidor.py" "$DIR/"; else curl -fsSL "$BASE/servidor.py" -o "$DIR/servidor.py"; fi
@@ -68,6 +72,7 @@ cat > "$PLIST" <<EOF
     <key>PATH</key><string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin</string>
     <key>HOME</key><string>$HOME</string>
   </dict>
+  <key>ProcessType</key><string>Interactive</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>$DIR/servicio.log</string>

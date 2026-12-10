@@ -19,7 +19,7 @@ PASOS = int(os.environ.get("IMG_PASOS", "9"))
 CUANT = os.environ.get("IMG_CUANT", "8")
 ESPERA = float(os.environ.get("IMG_ESPERA", "45"))         # cuánto espera una llamada antes de decir «en curso»
 LIMITE_S = int(os.environ.get("IMG_LIMITE_S", "900"))      # tope por imagen
-DIAS = 7                                                    # las imágenes se borran a los 7 días
+DIAS = float(os.environ.get("IMG_DIAS", "1"))               # las imágenes se borran solas al cabo de 1 día
 MAX_COLA = 4
 
 trabajos, cola, _lock = {}, queue.Queue(), threading.Lock()
@@ -49,16 +49,18 @@ def _obrero():
         t = trabajos[tid]
         t["estado"], t["inicio"] = "generando", time.time()
         salida = os.path.join(DIR, t["archivo"])
+        t["log"] = os.path.join(DIR, tid + ".log")  # lo que va diciendo mflux (pasos, errores)
         try:
-            r = subprocess.run([CMD, "--prompt", t["prompt"], "--width", str(t["ancho"]), "--height", str(t["alto"]),
-                                "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida],
-                               capture_output=True, text=True, timeout=LIMITE_S)
+            with open(t["log"], "w") as lg:
+                r = subprocess.run([CMD, "--prompt", t["prompt"], "--width", str(t["ancho"]), "--height", str(t["alto"]),
+                                    "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida],
+                                   stdout=lg, stderr=subprocess.STDOUT, timeout=LIMITE_S)
             if r.returncode == 0 and os.path.exists(salida) and os.path.getsize(salida) > 1000:
                 t["estado"] = "lista"
             else:
-                t["estado"], t["error"] = "error", (r.stderr or r.stdout or "sin salida")[-400:]
+                t["estado"], t["error"] = "error", (_cola_log(t) or "sin salida")
         except subprocess.TimeoutExpired:
-            t["estado"], t["error"] = "error", f"Tardó más de {LIMITE_S} s"
+            t["estado"], t["error"] = "error", f"Tardó más de {LIMITE_S} s. Último aviso de mflux: {_cola_log(t)}"
         except FileNotFoundError:
             t["estado"], t["error"] = "error", "No encuentro mflux en este Mac (vuelve a lanzar instalar.sh)"
         except Exception as e:
@@ -66,6 +68,15 @@ def _obrero():
         t["segundos"] = round(time.time() - t["inicio"], 1)
         t["fin"].set()
         _limpiar()
+
+
+def _cola_log(t, n=300):
+    try:
+        with open(t["log"], "rb") as f:
+            txt = f.read()[-4000:].decode("utf-8", "replace")
+        return re.sub(r"\s+", " ", txt.replace("\r", "\n").strip().split("\n")[-1])[-n:] if txt.strip() else ""
+    except Exception:
+        return ""
 
 
 def _vista(tid):
@@ -80,6 +91,9 @@ def _vista(tid):
     elif t["estado"] == "error":
         out["error"] = t.get("error")
     else:
+        if t.get("inicio"):
+            out["lleva_segundos"] = round(time.time() - t["inicio"])
+            out["progreso"] = _cola_log(t, 160)
         out["nota"] = "Sigue generándose: llama a consultar_imagen con este trabajo."
     return out
 
