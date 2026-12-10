@@ -7,7 +7,8 @@ El JSON lleva: {"scenes":[{"bg":"dark|cream|green|blue","kicker":"...",
   "voice":"texto para la voz (euskera escrito como suena)",
   "subs":"texto de subtítulos con la grafía correcta"}], "footer":"aviso final"}
 Extras por escena (opcionales): "number": {"value": 10, "prefix": "", "suffix": ""} cifra grande que cuenta hacia arriba;
-"bullets": ["uno", "dos", ...] lista que entra al ritmo de la voz (hasta 10); "still": true para que la foto no se mueva.
+"bullets": ["uno", "dos", ...] lista que entra al ritmo de la voz (hasta 10); "still": true para que la foto no se mueva;
+"audio": "/ruta/voz.wav" voz ya grabada para esa escena (si falta o no existe, la lee Piper).
 """
 import json, math, os, re, subprocess, sys, wave
 import numpy as np
@@ -35,30 +36,51 @@ def font(path, size, weight=None):
     return f
 
 
+def _recorta(a, sr):
+    """Quita el silencio inicial y final."""
+    idx = np.where(np.abs(a) > 0.01)[0]
+    if len(idx):
+        a = a[max(0, idx[0] - int(0.03 * sr)): min(len(a), idx[-1] + int(0.08 * sr))]
+    return a
+
+
 def synth(scenes, workdir):
+    """Voz de cada escena: si la escena trae "audio" (un WAV ya hecho, p. ej. la voz de Maitane generada en su Mac)
+    se usa ese; si no, la lee Piper (voz de respaldo)."""
     import warnings
     warnings.filterwarnings("ignore")
-    from piper import PiperVoice
-    try:
-        from piper import SynthesisConfig
-    except Exception:
-        from piper.config import SynthesisConfig
-    v = PiperVoice.load(VOICE_MODEL)
-    cfg = SynthesisConfig(speaker_id=SPEAKER, length_scale=1.04)
+    v = cfg = None
     out = []
     for i, s in enumerate(scenes):
+        if s.get("audio") and os.path.exists(s["audio"]):
+            raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", s["audio"], "-f", "f32le", "-ac", "1", "-ar", str(SR), "-"],
+                                 capture_output=True, check=True).stdout
+            a = _recorta(np.frombuffer(raw, dtype=np.float32).copy(), SR)
+            pk = float(np.max(np.abs(a))) if len(a) else 0.0
+            if pk > 0:
+                a = a / pk * 0.9  # mismo nivel en todas las escenas
+            out.append(a.astype(np.float32))
+            continue
+        if v is None:
+            from piper import PiperVoice
+            try:
+                from piper import SynthesisConfig
+            except Exception:
+                from piper.config import SynthesisConfig
+            v = PiperVoice.load(VOICE_MODEL)
+            cfg = SynthesisConfig(speaker_id=SPEAKER, length_scale=1.04)
         p = os.path.join(workdir, f"v{i:02d}.wav")
         with wave.open(p, "wb") as w:
             v.synthesize_wav(s["voice"], w, syn_config=cfg)
         with wave.open(p) as w:
             sr = w.getframerate()
             a = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
-        # recorta silencio inicial y final
-        idx = np.where(np.abs(a) > 0.01)[0]
-        if len(idx):
-            a = a[max(0, idx[0] - int(0.03 * sr)): min(len(a), idx[-1] + int(0.08 * sr))]
+        a = _recorta(a, sr)
         n = int(len(a) * SR / sr)
         a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a)
+        pk = float(np.max(np.abs(a))) if len(a) else 0.0
+        if pk > 0:
+            a = a / pk * 0.9
         out.append(a.astype(np.float32))
     return out
 
