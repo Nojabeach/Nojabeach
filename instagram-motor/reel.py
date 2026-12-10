@@ -212,10 +212,16 @@ def render(design, out_path):
         bg = PAL[bgname]
         light = bgname == "cream"
         img = Image.new("RGBA", (W, H), bg + (255,))
+        if s.get("bg_image"):  # foto a sangre, oscurecida para que se lea el título
+            light = False
+            img.alpha_composite(photo(s["bg_image"], W, H, r=0))
+            img.alpha_composite(Image.new("RGBA", (W, H), PAL["dark"] + (150,)))
         d = ImageDraw.Draw(img)
         fg = PAL["ink"] if light else PAL["cream"]
         colmap = {"main": PAL["green"] if light else PAL["cream"], "accent": PAL["orange"], "soft": PAL["sage"] if not light else PAL["green"]}
         lt = t - p["start"]
+        if k == 0:
+            lt += 5.0  # la primera escena sale ya completa: el primer fotograma es la portada del reel
         # arroba
         hw = d.textlength("@nojabeach", font=f_handle)
         ov = Image.new("RGBA", img.size, (0, 0, 0, 0)); od = ImageDraw.Draw(ov)
@@ -231,7 +237,7 @@ def render(design, out_path):
         sub_y = 1370
         if s.get("image") or p.get("clip"):  # foto o vídeo real arriba; título (máx. 2 líneas) debajo
             if p.get("clip"):
-                ph = photo(p["clip"][min(len(p["clip"]) - 1, max(0, int(lt * FPS)))], 880, 720, cache=False)
+                ph = photo(p["clip"][min(len(p["clip"]) - 1, max(0, int((t - p["start"]) * FPS)))], 880, 720, cache=False)
             else:
                 ph = photo(s["image"], 880, 720)
             lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); lay.paste(ph, (100, 290), ph)
@@ -243,7 +249,7 @@ def render(design, out_path):
                 d.text((110, 1022), s["credit"], font=f_foot, fill=fg + (255,))
             top = 1200 if kicker else 1110
             note = None
-            sub_y = 1540
+            sub_y = max(1540, top + block_h + 40)  # con 3 líneas de título, los subtítulos bajan
         if kicker:
             a = ease(lt / 0.3)
             draw_runs(img, [[(w, "k") for w in kicker.split()]], f_kick, top - 110, 60, alpha=a, colors={"k": fg})
@@ -283,7 +289,7 @@ def render(design, out_path):
                 d.text((x, y0), w, font=f_sub, fill=col + (255,))
                 x += wd + sp
         if k == len(prepared) - 1 and design.get("footer"):
-            a3 = ease((lt - 0.6) / 0.5)
+            a3 = ease((t - p["start"] - 0.6) / 0.5)
             fl = wrap_runs(scratch, [[design["footer"], "f"]], f_foot, 900)
             draw_runs(img, fl, f_foot, 1560, 42, alpha=a3 * 0.8, colors={"f": fg})
         # fundido corto entre escenas
@@ -301,6 +307,8 @@ def render(design, out_path):
     for i in range(n):
         proc.stdin.write(frame(i / FPS).tobytes())
     proc.stdin.close(); proc.wait()
+    # portada: el primer fotograma, ya completo (se sube aparte y va como «thumbnail» del reel)
+    frame(0.0).save(out_path.replace(".mp4", "_portada.jpg"), quality=93)
     # hoja de contacto para revisar
     pts = [min(total - 0.05, p["start"] + min(1.6, (p["end"] - p["start"]) * 0.7)) for p in prepared]
     thumbs = [frame(t).resize((270, 480)) for t in pts]
@@ -313,7 +321,7 @@ def render(design, out_path):
 
 
 def carousel(design, outdir):
-    """Carrusel 1080x1350: {"slides":[{"bg","kicker","title":[[t,color]],"body":["línea",...],"image","credit"}]}"""
+    """Carrusel 1080x1350: {"footer":"Fuentes: … (en pequeño, en la última)","slides":[{"bg","kicker","title":[[t,color]],"body":["línea",...],"image","credit","sources"}]}"""
     os.makedirs(outdir, exist_ok=True)
     CH = 1350
     f_t, f_k, f_b, f_h, f_c = font(SERIF, 118), font(SANS, 52, 500), font(SANS, 54, 400), font(SANS, 32, 600), font(SANS, 26, 400)
@@ -344,6 +352,10 @@ def carousel(design, outdir):
             draw_runs(img, [[(w, "b") for w in sl["kicker"].split()]], f_k, y, 66, colors=colmap); y += 86
         draw_runs(img, tl, f_t, y, 130, colors=colmap); y += len(tl) * 130 + 56
         draw_runs(img, bl, f_b, y, 72, colors=colmap)
+        src = sl.get("sources") or (design.get("footer") if i == len(slides) - 1 else None)
+        if src:  # fuentes en pequeño, encima del número de página
+            sl_ = wrap_runs(scratch, [[src, "b"]], f_c, 900)
+            draw_runs(img, sl_, f_c, 1250 - 34 * len(sl_), 34, alpha=0.85, colors=colmap)
         foot = f"{i + 1}/{len(slides)}" + ("   ·   Desliza →" if i == 0 else "")
         fw = d.textlength(foot, font=f_h)
         ImageDraw.Draw(img).text(((W - fw) / 2, 1268), foot, font=f_h, fill=fg + (255,))
