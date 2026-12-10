@@ -52,8 +52,9 @@ def _obrero():
         t["log"] = os.path.join(DIR, tid + ".log")  # lo que va diciendo mflux (pasos, errores)
         try:
             with open(t["log"], "w") as lg:
+                extra = ["--low-ram", "--mlx-cache-limit-gb", "2"] if t.get("ahorro") else []
                 r = subprocess.run([CMD, "--prompt", t["prompt"], "--width", str(t["ancho"]), "--height", str(t["alto"]),
-                                    "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida],
+                                    "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida] + extra,
                                    stdout=lg, stderr=subprocess.STDOUT, timeout=LIMITE_S)
             if r.returncode == 0 and os.path.exists(salida) and os.path.getsize(salida) > 1000:
                 t["estado"] = "lista"
@@ -98,7 +99,7 @@ def _vista(tid):
     return out
 
 
-def generar(prompt, ancho=1024, alto=832, seed=None):
+def generar(prompt, ancho=896, alto=720, seed=None, ahorro=False):
     prompt = re.sub(r"\s+", " ", str(prompt or "")).strip()
     if len(prompt) < 5:
         raise ValueError("Falta la descripción de la imagen.")
@@ -112,7 +113,7 @@ def generar(prompt, ancho=1024, alto=832, seed=None):
             seed = int(seed)
         except Exception:
             seed = random.randint(1, 2_000_000_000)
-        trabajos[tid] = {"prompt": prompt, "ancho": _dim(ancho, 1024), "alto": _dim(alto, 832), "seed": seed,
+        trabajos[tid] = {"prompt": prompt, "ancho": _dim(ancho, 896), "alto": _dim(alto, 720), "seed": seed, "ahorro": bool(ahorro),
                          "archivo": secrets.token_hex(16) + ".png", "estado": "en_cola", "fin": threading.Event()}
         cola.put(tid)
     trabajos[tid]["fin"].wait(ESPERA)
@@ -126,9 +127,40 @@ def consultar(trabajo):
     return _vista(str(trabajo))
 
 
+def _sh(cmd, n=400):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=8).stdout.strip()[-n:]
+    except Exception:
+        return ""
+
+
+def _mac():
+    """Datos para saber por qué una imagen va lenta: memoria, intercambio, pantalla, temperatura y quién ocupa memoria."""
+    d = {}
+    try:
+        d["memoria_total_GB"] = round(int(_sh("sysctl -n hw.memsize")) / 1e9, 1)
+    except Exception:
+        pass
+    d["intercambio"] = _sh("sysctl -n vm.swapusage", 120)
+    d["presion_memoria"] = _sh("memory_pressure | tail -1", 120)
+    d["tapa_cerrada"] = "Yes" in _sh("ioreg -r -k AppleClamshellState -d 4 | grep AppleClamshellState | head -1", 80)
+    d["pantalla"] = _sh("pmset -g powerstate IODisplayWrangler | tail -1", 120)
+    d["temperatura"] = re.sub(r"\s+", " ", _sh("pmset -g therm", 200))
+    d["mas_memoria"] = [re.sub(r"\s+", " ", l).strip()[:70] for l in _sh("ps -axo rss=,comm= | sort -nr | head -6", 900).split("\n") if l.strip()]
+    ult = next((t for t in reversed(list(trabajos.values())) if t.get("log")), None)
+    if ult:
+        try:
+            with open(ult["log"], "rb") as f:
+                txt = f.read()[:6000].decode("utf-8", "replace")
+            d["pesos_del_modelo"] = next((l.strip()[:200] for l in txt.replace("\r", "\n").split("\n") if "Weights" in l), None)
+        except Exception:
+            pass
+    return d
+
+
 def estado():
     ruta = shutil.which(CMD) or (CMD if os.path.exists(CMD) else None)
-    return {"servicio": "ok", "generador": "mflux · Z-Image Turbo", "instalado": bool(ruta),
+    return {"mac": _mac(),"servicio": "ok", "generador": "mflux · Z-Image Turbo", "instalado": bool(ruta),
             "en_cola_o_generando": sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")),
             "hechas_desde_el_arranque": sum(1 for t in trabajos.values() if t["estado"] == "lista"),
             "ultimo_error": next((t.get("error") for t in reversed(list(trabajos.values())) if t["estado"] == "error"), None),
@@ -142,8 +174,9 @@ HERRAMIENTAS = [
      "description": "Genera una imagen con IA en el Mac de Maitane (Z-Image Turbo) y devuelve su dirección para descargarla. Tarda entre 30 s y 2 min: si no ha terminado devuelve estado «en_cola» o «generando» y un trabajo para consultar_imagen. La descripción, mejor en inglés y detallada (sujeto, estilo, luz, encuadre).",
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "Descripción de la imagen"},
-         "ancho": {"type": "integer", "description": "Ancho en píxeles, de 512 a 1536 (por defecto 1024)"},
-         "alto": {"type": "integer", "description": "Alto en píxeles, de 512 a 1536 (por defecto 832)"},
+         "ancho": {"type": "integer", "description": "Ancho en píxeles, de 512 a 1536 (por defecto 896)"},
+         "alto": {"type": "integer", "description": "Alto en píxeles, de 512 a 1536 (por defecto 720)"},
+         "ahorro": {"type": "boolean", "description": "true = gastar menos memoria del Mac (puede ir más lento por paso, pero evita atascos si el Mac va justo)"},
          "seed": {"type": "integer", "description": "Número para repetir o variar el resultado (opcional)"}},
          "required": ["prompt"], "additionalProperties": False}},
     {"name": "consultar_imagen", "description": "Consulta un trabajo de generar_imagen que seguía en curso; cuando está lista devuelve su dirección.",
@@ -156,7 +189,7 @@ def llamar(nombre, a):
     if nombre == "estado":
         return estado()
     if nombre == "generar_imagen":
-        return generar(a.get("prompt"), a.get("ancho", 1024), a.get("alto", 832), a.get("seed"))
+        return generar(a.get("prompt"), a.get("ancho", 896), a.get("alto", 720), a.get("seed"), a.get("ahorro", False))
     if nombre == "consultar_imagen":
         return consultar(a.get("trabajo", ""))
     raise ValueError(f"Herramienta desconocida: {nombre}")
