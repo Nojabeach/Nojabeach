@@ -11,6 +11,7 @@ import hmac, html, json, os, queue, random, re, secrets, shutil, subprocess, sys
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSION = "1.3"
 SECRETO = os.environ.get("IMG_SECRETO", "")
 PUERTO = int(os.environ.get("IMG_PUERTO", "8766"))
 DIR = os.path.expanduser(os.environ.get("IMG_DIR", "~/ig-imagenes/salida"))
@@ -240,7 +241,7 @@ def buscar_fotos(consulta, cuantas=4):
 
 def estado():
     ruta = shutil.which(CMD) or (CMD if os.path.exists(CMD) else None)
-    return {"mac": _mac(),"servicio": "ok", "generador": "mflux · " + MODELO, "instalado": bool(ruta),
+    return {"version": VERSION, "mac": _mac(),"servicio": "ok", "generador": "mflux · " + MODELO, "instalado": bool(ruta),
             "en_cola_o_generando": sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")),
             "hechas_desde_el_arranque": sum(1 for t in trabajos.values() if t["estado"] == "lista"),
             "ultimo_error": next((t.get("error") for t in reversed(list(trabajos.values())) if t["estado"] == "error"), None),

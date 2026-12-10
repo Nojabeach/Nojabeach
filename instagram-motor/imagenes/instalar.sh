@@ -59,7 +59,8 @@ else
 fi
 
 echo "3/6 Descargando el servicio…"
-if [ -f "$(dirname "$0")/servidor.py" ]; then cp "$(dirname "$0")/servidor.py" "$DIR/"; else curl -fsSL "$BASE/servidor.py?t=$(date +%s)" -o "$DIR/servidor.py"; fi
+curl -fsSL "$BASE/servidor.py?t=$(date +%s)" -o "$DIR/servidor.py.nuevo" && mv -f "$DIR/servidor.py.nuevo" "$DIR/servidor.py"
+echo "    Versión del servicio: $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/servidor.py")"
 
 if [ -f "$DIR/.env" ] && grep -q '^IMG_SECRETO=' "$DIR/.env"; then
   SECRETO=$(sed -n 's/^IMG_SECRETO=//p' "$DIR/.env" | head -1)
