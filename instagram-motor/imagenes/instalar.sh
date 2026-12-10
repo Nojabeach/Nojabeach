@@ -1,0 +1,105 @@
+#!/bin/bash
+# Instala en este Mac el generador local de imágenes para Claude (mflux + Z-Image Turbo).
+# Qué hace: (1) instala uv y mflux en tu usuario, (2) genera una imagen de prueba (la primera
+# vez descarga el modelo, varios GB), (3) deja un servicio pequeño que arranca solo al iniciar
+# sesión, (4) lo publica por Tailscale con un secreto que solo ves tú y (5) te enseña la
+# dirección para añadirla en Claude como conector. No toca Postiz ni Docker.
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"
+DIR="$HOME/ig-imagenes"
+BASE="https://raw.githubusercontent.com/Nojabeach/Nojabeach/main/instagram-motor/imagenes"
+PUERTO=8766
+ETIQUETA="com.nojabeach.ig-imagenes"
+PLIST="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
+mkdir -p "$DIR/salida" "$HOME/Library/LaunchAgents"; chmod 700 "$DIR"
+
+[ "$(uname -m)" = "arm64" ] || { echo "Este generador necesita un Mac con chip de Apple."; exit 1; }
+
+echo "1/6 Instalando uv y mflux (en tu usuario, sin tocar el sistema)…"
+if ! command -v uv >/dev/null; then
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+uv tool install --upgrade mflux
+CMD="$(command -v mflux-generate-z-image-turbo || true)"
+[ -n "$CMD" ] || CMD="$HOME/.local/bin/mflux-generate-z-image-turbo"
+[ -x "$CMD" ] || { echo "mflux no ha quedado instalado. Copia el error de arriba y pásaselo a Claude."; exit 1; }
+PY="$(uv tool dir)/mflux/bin/python"
+[ -x "$PY" ] || { echo "No encuentro el Python de mflux en $(uv tool dir)."; exit 1; }
+
+echo "2/6 Imagen de prueba (la primera vez descarga el modelo: paciencia, son varios GB)…"
+"$CMD" --prompt "storybook gouache illustration of a Basque farmhouse on green hills with a few sheep, warm evening light, soft textures" \
+  --width 1024 --height 832 --seed 7 --steps 9 -q 8 --output "$DIR/prueba.png"
+[ -s "$DIR/prueba.png" ] || { echo "La prueba no ha generado imagen."; exit 1; }
+open "$DIR/prueba.png" || true
+
+echo "3/6 Descargando el servicio…"
+if [ -f "$(dirname "$0")/servidor.py" ]; then cp "$(dirname "$0")/servidor.py" "$DIR/"; else curl -fsSL "$BASE/servidor.py" -o "$DIR/servidor.py"; fi
+
+if [ -f "$DIR/.env" ] && grep -q '^IMG_SECRETO=' "$DIR/.env"; then
+  SECRETO=$(sed -n 's/^IMG_SECRETO=//p' "$DIR/.env" | head -1)
+else
+  SECRETO=$(openssl rand -hex 24)
+fi
+umask 077
+printf 'IMG_SECRETO=%s\n' "$SECRETO" > "$DIR/.env"
+
+TS=$(command -v tailscale || true)
+[ -n "$TS" ] || TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+HOST="macmai.taild90d48.ts.net"
+if [ -x "$TS" ]; then
+  H=$("$TS" status --json 2>/dev/null | /usr/bin/python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+  [ -n "$H" ] && HOST="$H"
+fi
+
+echo "4/6 Dejando el servicio en marcha (arranca solo al iniciar sesión)…"
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$ETIQUETA</string>
+  <key>ProgramArguments</key><array><string>$PY</string><string>-u</string><string>$DIR/servidor.py</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>IMG_SECRETO</key><string>$SECRETO</string>
+    <key>IMG_PUERTO</key><string>$PUERTO</string>
+    <key>IMG_DIR</key><string>$DIR/salida</string>
+    <key>IMG_CMD</key><string>$CMD</string>
+    <key>IMG_BASE</key><string>https://$HOST/img</string>
+    <key>PATH</key><string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin</string>
+    <key>HOME</key><string>$HOME</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$DIR/servicio.log</string>
+  <key>StandardErrorPath</key><string>$DIR/servicio.log</string>
+</dict></plist>
+EOF
+chmod 600 "$PLIST"
+launchctl bootout "gui/$(id -u)/$ETIQUETA" >/dev/null 2>&1 || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$PUERTO/salud" >/dev/null 2>&1 && break; sleep 1; done
+curl -fs "http://127.0.0.1:$PUERTO/salud" >/dev/null || { echo "El servicio no arranca. Mira: $DIR/servicio.log"; exit 1; }
+
+echo "5/6 Publicando por Tailscale…"
+if [ -x "$TS" ] && "$TS" funnel --bg --set-path /img "http://127.0.0.1:$PUERTO" >/dev/null 2>&1; then
+  echo "    Hecho: https://$HOST/img/ apunta al generador (Postiz sigue igual)."
+else
+  echo "    No he podido añadir la ruta sola. Lanza tú:"
+  echo "      tailscale funnel --bg --set-path /img http://127.0.0.1:$PUERTO"
+fi
+
+echo "6/6 Comprobando desde fuera…"
+curl -fs -m 20 "https://$HOST/img/salud" >/dev/null && echo "    Se llega desde internet: OK" || echo "    Aún no se llega desde internet (revisa el paso 5)."
+
+echo
+echo "=================================================================="
+echo "LISTO. La imagen de prueba se ha abierto en pantalla."
+echo "Añade esta dirección en Claude como conector personalizado,"
+echo "con el nombre «Imagenes locales»:"
+echo
+echo "  https://$HOST/img/$SECRETO/mcp"
+echo
+echo "NO la pegues en el chat ni la compartas. Se guarda en $DIR/.env"
+echo "A Claude dile solo: «hecho»."
+echo "Para quitarlo: launchctl bootout gui/$(id -u)/$ETIQUETA; rm \"$PLIST\"; tailscale funnel --https=443 --set-path /img off"
+echo "=================================================================="

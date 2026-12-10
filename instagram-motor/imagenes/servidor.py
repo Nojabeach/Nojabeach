@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Imágenes generadas en local para Claude (@nojabeach).
+
+Servidor MCP pequeño que corre en el Mac (fuera de Docker, para usar la gráfica) y genera
+imágenes con mflux (modelo Z-Image Turbo). Claude pide una imagen, el Mac la genera y
+devuelve una dirección pública de la que Postiz o Claude pueden descargarla.
+
+Solo genera imágenes y las sirve. Una cada vez, para no ahogar el Mac.
+"""
+import hmac, json, os, queue, random, re, secrets, shutil, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SECRETO = os.environ.get("IMG_SECRETO", "")
+PUERTO = int(os.environ.get("IMG_PUERTO", "8766"))
+DIR = os.path.expanduser(os.environ.get("IMG_DIR", "~/ig-imagenes/salida"))
+BASE = os.environ.get("IMG_BASE", "").rstrip("/")          # p. ej. https://macmai.taild90d48.ts.net/img
+CMD = os.environ.get("IMG_CMD", "mflux-generate-z-image-turbo")
+PASOS = int(os.environ.get("IMG_PASOS", "9"))
+CUANT = os.environ.get("IMG_CUANT", "8")
+ESPERA = float(os.environ.get("IMG_ESPERA", "45"))         # cuánto espera una llamada antes de decir «en curso»
+LIMITE_S = int(os.environ.get("IMG_LIMITE_S", "900"))      # tope por imagen
+DIAS = 7                                                    # las imágenes se borran a los 7 días
+MAX_COLA = 4
+
+trabajos, cola, _lock = {}, queue.Queue(), threading.Lock()
+
+
+def _dim(v, por_defecto):
+    try:
+        v = int(v)
+    except Exception:
+        v = por_defecto
+    return max(512, min(1536, (v // 16) * 16))
+
+
+def _limpiar():
+    try:
+        for f in os.listdir(DIR):
+            p = os.path.join(DIR, f)
+            if time.time() - os.path.getmtime(p) > DIAS * 86400:
+                os.remove(p)
+    except Exception:
+        pass
+
+
+def _obrero():
+    while True:
+        tid = cola.get()
+        t = trabajos[tid]
+        t["estado"], t["inicio"] = "generando", time.time()
+        salida = os.path.join(DIR, t["archivo"])
+        try:
+            r = subprocess.run([CMD, "--prompt", t["prompt"], "--width", str(t["ancho"]), "--height", str(t["alto"]),
+                                "--seed", str(t["seed"]), "--steps", str(PASOS), "-q", CUANT, "--output", salida],
+                               capture_output=True, text=True, timeout=LIMITE_S)
+            if r.returncode == 0 and os.path.exists(salida) and os.path.getsize(salida) > 1000:
+                t["estado"] = "lista"
+            else:
+                t["estado"], t["error"] = "error", (r.stderr or r.stdout or "sin salida")[-400:]
+        except subprocess.TimeoutExpired:
+            t["estado"], t["error"] = "error", f"Tardó más de {LIMITE_S} s"
+        except FileNotFoundError:
+            t["estado"], t["error"] = "error", "No encuentro mflux en este Mac (vuelve a lanzar instalar.sh)"
+        except Exception as e:
+            t["estado"], t["error"] = "error", type(e).__name__
+        t["segundos"] = round(time.time() - t["inicio"], 1)
+        t["fin"].set()
+        _limpiar()
+
+
+def _vista(tid):
+    t = trabajos.get(tid)
+    if not t:
+        return {"error": "No conozco ese trabajo (se olvidan al reiniciar el servicio)."}
+    out = {"trabajo": tid, "estado": t["estado"], "seed": t["seed"], "ancho": t["ancho"], "alto": t["alto"]}
+    if t["estado"] == "lista":
+        out["url"] = f"{BASE}/f/{t['archivo']}"
+        out["segundos"] = t.get("segundos")
+        out["nota"] = "Imagen generada con IA en el Mac de Maitane. Mírala antes de usarla y dilo en el pie."
+    elif t["estado"] == "error":
+        out["error"] = t.get("error")
+    else:
+        out["nota"] = "Sigue generándose: llama a consultar_imagen con este trabajo."
+    return out
+
+
+def generar(prompt, ancho=1024, alto=832, seed=None):
+    prompt = re.sub(r"\s+", " ", str(prompt or "")).strip()
+    if len(prompt) < 5:
+        raise ValueError("Falta la descripción de la imagen.")
+    if len(prompt) > 1500:
+        raise ValueError("La descripción es demasiado larga (máximo 1.500 caracteres).")
+    with _lock:
+        if sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")) >= MAX_COLA:
+            raise ValueError("Hay demasiadas imágenes en cola. Espera a que terminen.")
+        tid = secrets.token_hex(6)
+        try:
+            seed = int(seed)
+        except Exception:
+            seed = random.randint(1, 2_000_000_000)
+        trabajos[tid] = {"prompt": prompt, "ancho": _dim(ancho, 1024), "alto": _dim(alto, 832), "seed": seed,
+                         "archivo": secrets.token_hex(16) + ".png", "estado": "en_cola", "fin": threading.Event()}
+        cola.put(tid)
+    trabajos[tid]["fin"].wait(ESPERA)
+    return _vista(tid)
+
+
+def consultar(trabajo):
+    t = trabajos.get(str(trabajo))
+    if t:
+        t["fin"].wait(ESPERA)
+    return _vista(str(trabajo))
+
+
+def estado():
+    ruta = shutil.which(CMD) or (CMD if os.path.exists(CMD) else None)
+    return {"servicio": "ok", "generador": "mflux · Z-Image Turbo", "instalado": bool(ruta),
+            "en_cola_o_generando": sum(1 for t in trabajos.values() if t["estado"] in ("en_cola", "generando")),
+            "hechas_desde_el_arranque": sum(1 for t in trabajos.values() if t["estado"] == "lista"),
+            "ultimo_error": next((t.get("error") for t in reversed(list(trabajos.values())) if t["estado"] == "error"), None),
+            "direccion_publica": bool(BASE)}
+
+
+HERRAMIENTAS = [
+    {"name": "estado", "description": "Dice si el generador local de imágenes está instalado y libre. No cambia nada.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "generar_imagen",
+     "description": "Genera una imagen con IA en el Mac de Maitane (Z-Image Turbo) y devuelve su dirección para descargarla. Tarda entre 30 s y 2 min: si no ha terminado devuelve estado «en_cola» o «generando» y un trabajo para consultar_imagen. La descripción, mejor en inglés y detallada (sujeto, estilo, luz, encuadre).",
+     "inputSchema": {"type": "object", "properties": {
+         "prompt": {"type": "string", "description": "Descripción de la imagen"},
+         "ancho": {"type": "integer", "description": "Ancho en píxeles, de 512 a 1536 (por defecto 1024)"},
+         "alto": {"type": "integer", "description": "Alto en píxeles, de 512 a 1536 (por defecto 832)"},
+         "seed": {"type": "integer", "description": "Número para repetir o variar el resultado (opcional)"}},
+         "required": ["prompt"], "additionalProperties": False}},
+    {"name": "consultar_imagen", "description": "Consulta un trabajo de generar_imagen que seguía en curso; cuando está lista devuelve su dirección.",
+     "inputSchema": {"type": "object", "properties": {"trabajo": {"type": "string"}}, "required": ["trabajo"], "additionalProperties": False}},
+]
+
+
+def llamar(nombre, a):
+    a = a or {}
+    if nombre == "estado":
+        return estado()
+    if nombre == "generar_imagen":
+        return generar(a.get("prompt"), a.get("ancho", 1024), a.get("alto", 832), a.get("seed"))
+    if nombre == "consultar_imagen":
+        return consultar(a.get("trabajo", ""))
+    raise ValueError(f"Herramienta desconocida: {nombre}")
+
+
+def rpc(msg):
+    mid, metodo, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+    if mid is None:
+        return None
+    if metodo == "initialize":
+        res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {"listChanged": False}},
+               "serverInfo": {"name": "imagenes-locales", "version": "1.0.0"},
+               "instructions": "Genera imágenes con IA en el Mac de Maitane. Revisa siempre el resultado antes de publicarlo."}
+    elif metodo == "ping":
+        res = {}
+    elif metodo == "tools/list":
+        res = {"tools": HERRAMIENTAS}
+    elif metodo == "tools/call":
+        try:
+            out, err = llamar(params.get("name", ""), params.get("arguments")), False
+            err = "error" in out and "estado" not in out
+        except ValueError as e:
+            out, err = {"error": str(e)}, True
+        except Exception as e:
+            out, err = {"error": f"Fallo interno: {type(e).__name__}"}, True
+        res = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=1)}], "isError": bool(err)}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Método no disponible"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": res}
+
+
+class Peticion(BaseHTTPRequestHandler):
+    server_version = "img"
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def _fin(self, codigo, cuerpo=b"", tipo="application/json"):
+        self.send_response(codigo)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        if cuerpo and self.command != "HEAD":
+            self.wfile.write(cuerpo)
+
+    def _autorizado(self):
+        partes = [p for p in self.path.split("?")[0].split("/") if p]
+        return len(SECRETO) >= 24 and any(hmac.compare_digest(p, SECRETO) for p in partes)
+
+    def do_GET(self):
+        ruta = self.path.split("?")[0]
+        if ruta.rstrip("/").endswith("/salud"):
+            return self._fin(200, b"ok", "text/plain")
+        m = re.search(r"/f/([0-9a-f]{32}\.png)$", ruta)  # las imágenes se sirven por nombre aleatorio, sin el secreto
+        if m:
+            p = os.path.join(DIR, m.group(1))
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    return self._fin(200, f.read(), "image/png")
+            return self._fin(404)
+        self._fin(405 if self._autorizado() else 404)
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        if not self._autorizado():
+            return self._fin(404)
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 200_000:
+            return self._fin(400)
+        try:
+            msg = json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return self._fin(400)
+        if isinstance(msg, list):
+            res = [r for r in (rpc(m) for m in msg) if r is not None]
+            return self._fin(200, json.dumps(res, ensure_ascii=False).encode("utf-8")) if res else self._fin(202)
+        r = rpc(msg)
+        if r is None:
+            return self._fin(202)
+        self._fin(200, json.dumps(r, ensure_ascii=False).encode("utf-8"))
+
+
+def main():
+    if len(SECRETO) < 24:
+        sys.exit("Falta IMG_SECRETO (lo crea instalar.sh).")
+    os.makedirs(DIR, exist_ok=True)
+    threading.Thread(target=_obrero, daemon=True).start()
+    print(f"Imágenes locales escuchando en el puerto {PUERTO}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PUERTO), Peticion).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
