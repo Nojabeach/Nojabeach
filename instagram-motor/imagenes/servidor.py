@@ -168,9 +168,25 @@ COMMONS = os.environ.get("IMG_COMMONS", "https://commons.wikimedia.org/w/api.php
 NO_LIBRE = re.compile(r"fair use|non-free|copyrighted|all rights", re.I)
 
 
+_CTX = None
+
+
+def _ctx():
+    """Certificados para HTTPS: el Python de mflux no siempre trae los del sistema."""
+    global _CTX
+    if _CTX is None:
+        import ssl
+        try:
+            import certifi
+            _CTX = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            _CTX = ssl.create_default_context(cafile="/etc/ssl/cert.pem") if os.path.exists("/etc/ssl/cert.pem") else ssl.create_default_context()
+    return _CTX
+
+
 def _http(url, tope=12_000_000):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=25) as r:
+    with urllib.request.urlopen(req, timeout=25, context=_ctx()) as r:
         return r.read(tope + 1)
 
 
@@ -190,7 +206,7 @@ def buscar_fotos(consulta, cuantas=4):
     try:
         data = json.loads(_http(COMMONS + "?" + urllib.parse.urlencode(q)).decode("utf-8"))
     except Exception as e:
-        raise ValueError(f"No se pudo consultar Wikimedia Commons ({type(e).__name__}).")
+        raise ValueError(f"No se pudo consultar Wikimedia Commons ({type(e).__name__}: {str(getattr(e, 'reason', e))[:140]}).")
     pags = sorted((data.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 999))
     fotos = []
     for p in pags:
