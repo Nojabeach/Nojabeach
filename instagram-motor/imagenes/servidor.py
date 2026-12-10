@@ -7,7 +7,8 @@ devuelve una dirección pública de la que Postiz o Claude pueden descargarla.
 
 Solo genera imágenes y las sirve. Una cada vez, para no ahogar el Mac.
 """
-import hmac, json, os, queue, random, re, secrets, shutil, subprocess, sys, threading, time
+import hmac, html, json, os, queue, random, re, secrets, shutil, subprocess, sys, threading, time
+import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SECRETO = os.environ.get("IMG_SECRETO", "")
@@ -161,6 +162,66 @@ def _mac():
     return d
 
 
+# ---------- fotos reales con licencia libre (Wikimedia Commons) ----------
+UA = "nojabeach-instagram-motor/1.0 (https://github.com/Nojabeach/Nojabeach)"
+COMMONS = os.environ.get("IMG_COMMONS", "https://commons.wikimedia.org/w/api.php")
+NO_LIBRE = re.compile(r"fair use|non-free|copyrighted|all rights", re.I)
+
+
+def _http(url, tope=12_000_000):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=25) as r:
+        return r.read(tope + 1)
+
+
+def _limpio(v, n=200):
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", str(v or "")))
+    return re.sub(r"\s+", " ", txt).strip()[:n]
+
+
+def buscar_fotos(consulta, cuantas=4):
+    consulta = re.sub(r"\s+", " ", str(consulta or "")).strip()
+    if not 3 <= len(consulta) <= 120:
+        raise ValueError("La búsqueda tiene que tener entre 3 y 120 caracteres.")
+    cuantas = max(1, min(int(cuantas or 4), 6))
+    q = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": "6", "gsrlimit": "15",
+         "gsrsearch": consulta + " filetype:bitmap", "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+         "iiurlwidth": "1280", "iiextmetadatafilter": "LicenseShortName|Artist|ImageDescription|Credit"}
+    try:
+        data = json.loads(_http(COMMONS + "?" + urllib.parse.urlencode(q)).decode("utf-8"))
+    except Exception as e:
+        raise ValueError(f"No se pudo consultar Wikimedia Commons ({type(e).__name__}).")
+    pags = sorted((data.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 999))
+    fotos = []
+    for p in pags:
+        if len(fotos) >= cuantas:
+            break
+        ii = (p.get("imageinfo") or [{}])[0]
+        meta = ii.get("extmetadata") or {}
+        lic = _limpio((meta.get("LicenseShortName") or {}).get("value"), 60)
+        if ii.get("mime") not in ("image/jpeg", "image/png") or (ii.get("width") or 0) < 800 or not lic or NO_LIBRE.search(lic):
+            continue
+        origen = ii.get("thumburl") or ii.get("url")
+        try:
+            datos = _http(origen)
+        except Exception:
+            continue
+        if len(datos) < 5000 or len(datos) > 12_000_000:
+            continue
+        nombre = secrets.token_hex(16) + (".png" if origen.lower().split("?")[0].endswith(".png") else ".jpg")
+        with open(os.path.join(DIR, nombre), "wb") as f:
+            f.write(datos)
+        fotos.append({"url": f"{BASE}/f/{nombre}", "titulo": _limpio(p.get("title", "").replace("File:", ""), 120),
+                      "descripcion": _limpio((meta.get("ImageDescription") or {}).get("value"), 220),
+                      "autor": _limpio((meta.get("Artist") or {}).get("value"), 100) or "autor no indicado",
+                      "licencia": lic, "ancho": ii.get("thumbwidth") or ii.get("width"), "alto": ii.get("thumbheight") or ii.get("height"),
+                      "pagina": ii.get("descriptionurl")})
+    _limpiar()
+    return {"consulta": consulta, "fotos": fotos,
+            "nota": "Fotos de Wikimedia Commons con licencia libre. Mira cada una antes de usarla (que muestre justo lo que dices) "
+                    "y pon el crédito: autor · licencia · Wikimedia Commons. Si no hay resultados, prueba en inglés o con otro nombre."}
+
+
 def estado():
     ruta = shutil.which(CMD) or (CMD if os.path.exists(CMD) else None)
     return {"mac": _mac(),"servicio": "ok", "generador": "mflux · " + MODELO, "instalado": bool(ruta),
@@ -182,6 +243,12 @@ HERRAMIENTAS = [
          "ahorro": {"type": "boolean", "description": "true = gastar menos memoria del Mac (puede ir más lento por paso, pero evita atascos si el Mac va justo)"},
          "seed": {"type": "integer", "description": "Número para repetir o variar el resultado (opcional)"}},
          "required": ["prompt"], "additionalProperties": False}},
+    {"name": "buscar_fotos",
+     "description": "Busca FOTOS REALES con licencia libre en Wikimedia Commons y las deja listas para descargar: devuelve para cada una su dirección, título, descripción, autor y licencia. Úsala para lugares, objetos, animales, personajes históricos, monumentos. Prueba el nombre en castellano, euskera e inglés.",
+     "inputSchema": {"type": "object", "properties": {
+         "consulta": {"type": "string", "description": "Qué buscar, corto y concreto (p. ej. «Puente Bizkaia Portugalete», «txalaparta»)"},
+         "cuantas": {"type": "integer", "description": "Cuántas fotos traer, de 1 a 6 (por defecto 4)"}},
+         "required": ["consulta"], "additionalProperties": False}},
     {"name": "consultar_imagen", "description": "Consulta un trabajo de generar_imagen que seguía en curso; cuando está lista devuelve su dirección.",
      "inputSchema": {"type": "object", "properties": {"trabajo": {"type": "string"}}, "required": ["trabajo"], "additionalProperties": False}},
 ]
@@ -193,6 +260,8 @@ def llamar(nombre, a):
         return estado()
     if nombre == "generar_imagen":
         return generar(a.get("prompt"), a.get("ancho", 896), a.get("alto", 720), a.get("seed"), a.get("ahorro", False))
+    if nombre == "buscar_fotos":
+        return buscar_fotos(a.get("consulta"), a.get("cuantas", 4))
     if nombre == "consultar_imagen":
         return consultar(a.get("trabajo", ""))
     raise ValueError(f"Herramienta desconocida: {nombre}")
@@ -204,7 +273,7 @@ def rpc(msg):
         return None
     if metodo == "initialize":
         res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {"listChanged": False}},
-               "serverInfo": {"name": "imagenes-locales", "version": "1.0.0"},
+               "serverInfo": {"name": "imagenes-locales", "version": "1.1.0"},
                "instructions": "Genera imágenes con IA en el Mac de Maitane. Revisa siempre el resultado antes de publicarlo."}
     elif metodo == "ping":
         res = {}
@@ -246,12 +315,12 @@ class Peticion(BaseHTTPRequestHandler):
         ruta = self.path.split("?")[0]
         if ruta.rstrip("/").endswith("/salud"):
             return self._fin(200, b"ok", "text/plain")
-        m = re.search(r"/f/([0-9a-f]{32}\.png)$", ruta)  # las imágenes se sirven por nombre aleatorio, sin el secreto
+        m = re.search(r"/f/([0-9a-f]{32}\.(?:png|jpg))$", ruta)  # las imágenes se sirven por nombre aleatorio, sin el secreto
         if m:
             p = os.path.join(DIR, m.group(1))
             if os.path.isfile(p):
                 with open(p, "rb") as f:
-                    return self._fin(200, f.read(), "image/png")
+                    return self._fin(200, f.read(), "image/png" if p.endswith(".png") else "image/jpeg")
             return self._fin(404)
         self._fin(405 if self._autorizado() else 404)
 
