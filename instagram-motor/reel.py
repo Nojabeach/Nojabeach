@@ -126,10 +126,10 @@ def draw_runs(img, lines, fnt, cy_top, lh, alpha=1.0, dy=0, colors=None):
 
 
 _PH = {}
-def photo(path, w, h, r=36):
+def photo(path, w, h, r=36, cache=True):
     """Foto real recortada a w x h con esquinas redondeadas."""
     k = (path, w, h)
-    if k not in _PH:
+    if not cache or k not in _PH:
         im = Image.open(path).convert("RGB")
         sc = max(w / im.width, h / im.height)
         im = im.resize((math.ceil(im.width * sc), math.ceil(im.height * sc)))
@@ -138,6 +138,8 @@ def photo(path, w, h, r=36):
         m = Image.new("L", (w, h), 0)
         ImageDraw.Draw(m).rounded_rectangle([0, 0, w - 1, h - 1], r, fill=255)
         im.putalpha(m)
+        if not cache:
+            return im
         _PH[k] = im
     return _PH[k]
 
@@ -184,7 +186,7 @@ def render(design, out_path):
         dur = len(audio[i]) / SR
         wt = [(w, a + starts[i], b + starts[i]) for w, a, b in word_times(s.get("subs") or s["voice"], dur)]
         runs = s.get("title", [])
-        ft = f_title_s if s.get("image") else f_title
+        ft = f_title_s if (s.get("image") or s.get("video")) else f_title
         lines = wrap_runs(scratch, runs, ft, 900)
         if len(lines) > 3:
             ft = f_title_s
@@ -193,6 +195,15 @@ def render(design, out_path):
         prepared.append(dict(s=s, start=starts[i] - 0.12 if i else 0.0, end=end, lines=lines, ft=ft, chunks=chunks(wt)))
     for i in range(len(prepared) - 1):
         prepared[i]["end"] = prepared[i + 1]["start"]
+    for i, p in enumerate(prepared):  # clips de vídeo real: se trocean en fotogramas
+        if p["s"].get("video"):
+            cd = os.path.join(work, f"clip{i:02d}")
+            os.makedirs(cd, exist_ok=True)
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-stream_loop", "-1", "-i", p["s"]["video"],
+                            "-t", f"{p['end'] - p['start'] + 0.5:.2f}", "-an",
+                            "-vf", f"fps={FPS},scale=880:720:force_original_aspect_ratio=increase,crop=880:720",
+                            "-q:v", "4", os.path.join(cd, "f%05d.jpg")], check=True)
+            p["clip"] = sorted(os.path.join(cd, f) for f in os.listdir(cd))
 
     def frame(t):
         k = max(i for i, p in enumerate(prepared) if p["start"] <= t or i == 0)
@@ -218,8 +229,11 @@ def render(design, out_path):
         note = s.get("note")
         top = 760 - block_h // 2
         sub_y = 1370
-        if s.get("image"):  # foto real arriba; título (máx. 2 líneas) debajo
-            ph = photo(s["image"], 880, 720)
+        if s.get("image") or p.get("clip"):  # foto o vídeo real arriba; título (máx. 2 líneas) debajo
+            if p.get("clip"):
+                ph = photo(p["clip"][min(len(p["clip"]) - 1, max(0, int(lt * FPS)))], 880, 720, cache=False)
+            else:
+                ph = photo(s["image"], 880, 720)
             lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); lay.paste(ph, (100, 290), ph)
             a0 = ease(lt / 0.4)
             if a0 < 1:
