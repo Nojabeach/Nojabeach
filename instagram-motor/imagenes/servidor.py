@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SECRETO = os.environ.get("IMG_SECRETO", "")
 PUERTO = int(os.environ.get("IMG_PUERTO", "8766"))
 DIR = os.path.expanduser(os.environ.get("IMG_DIR", "~/ig-imagenes/salida"))
-BASE = os.environ.get("IMG_BASE", "").rstrip("/")          # p. ej. https://macmai.taild90d48.ts.net/img
+BASE = os.environ.get("IMG_BASE", "").rstrip("/")          # dirección pública del servicio
 CMD = os.environ.get("IMG_CMD", "mflux-generate-z-image-turbo")
 PASOS = int(os.environ.get("IMG_PASOS", "9"))
 # Pesos ya comprimidos (5,9 GB). Sin --model, mflux bajaba los originales (31 GB) y necesitaba ~26 GB de memoria.

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GRAPH = os.environ.get("IG_GRAPH", "https://graph.facebook.com/v25.0")
 SECRETO = os.environ.get("IG_SECRETO", "")
-INTEGRACION = os.environ.get("IG_INTEGRATION_ID", "cmxggjld40001p480rbgo23dw")
+INTEGRACION = os.environ.get("IG_INTEGRATION_ID", "")  # vacío = el canal de Instagram que tenga Postiz
 DATOS = os.environ.get("IG_DATOS", "/data")
 PUERTO = int(os.environ.get("IG_PUERTO", "8765"))
 MAX_TEXTO = 600
@@ -36,14 +36,18 @@ def credencial():
     con = _db()
     try:
         cur = con.cursor()
-        cur.execute('SELECT token, "internalId", "providerIdentifier", disabled, "refreshNeeded" FROM "Integration" '
-                    'WHERE id = %s AND "deletedAt" IS NULL', (INTEGRACION,))
+        if INTEGRACION:
+            cur.execute('SELECT token, "internalId", "providerIdentifier", disabled, "refreshNeeded", id FROM "Integration" '
+                        'WHERE id = %s AND "deletedAt" IS NULL', (INTEGRACION,))
+        else:
+            cur.execute('SELECT token, "internalId", "providerIdentifier", disabled, "refreshNeeded", id FROM "Integration" '
+                        "WHERE \"providerIdentifier\" IN ('instagram', 'instagram-standalone') AND \"deletedAt\" IS NULL ORDER BY id LIMIT 1")
         row = cur.fetchone()
         if not row:
             raise RuntimeError("No encuentro el canal de Instagram en Postiz (¿se ha vuelto a conectar con otro id?).")
         info = {"proveedor": row[2], "desactivado": bool(row[3]), "necesita_reconectar": bool(row[4]), "permisos_guardados": None}
         try:
-            cur.execute('SELECT scopes FROM "Integration" WHERE id = %s', (INTEGRACION,))
+            cur.execute('SELECT scopes FROM "Integration" WHERE id = %s', (row[5],))
             s = cur.fetchone()
             if s and s[0]:
                 info["permisos_guardados"] = json.loads(s[0]) if s[0].strip().startswith("[") else s[0]
@@ -128,7 +132,7 @@ def _es_mio(c, yo, ig_id):
 
 # ---------- acciones ----------
 def estado():
-    out = {"servicio": "ok", "canal_postiz": INTEGRACION}
+    out = {"servicio": "ok"}
     try:
         token, ig_id, info = credencial()
     except Exception as e:

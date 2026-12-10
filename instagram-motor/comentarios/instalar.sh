@@ -38,7 +38,7 @@ else
   SECRETO=$(openssl rand -hex 24)
 fi
 umask 077
-printf 'DATABASE_URL=%s\nIG_SECRETO=%s\nIG_INTEGRATION_ID=%s\n' "$DBURL" "$SECRETO" "${IG_INTEGRATION_ID:-cmxggjld40001p480rbgo23dw}" > "$DIR/.env"
+printf 'DATABASE_URL=%s\nIG_SECRETO=%s\nIG_INTEGRATION_ID=%s\n' "$DBURL" "$SECRETO" "${IG_INTEGRATION_ID:-}" > "$DIR/.env"
 
 echo "3/5 Arrancando el contenedor ig-comentarios…"
 docker build -q -t ig-comentarios "$DIR" >/dev/null
@@ -59,7 +59,7 @@ curl -s -X POST "http://127.0.0.1:$PUERTO/$SECRETO/mcp" -H 'Content-Type: applic
 echo "5/5 Publicando por Tailscale…"
 TS=$(command -v tailscale || true)
 [ -n "$TS" ] || TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-HOST="macmai.taild90d48.ts.net"
+HOST="EL-NOMBRE-DE-TU-MAC.ts.net"
 if [ -x "$TS" ]; then
   H=$("$TS" status --json 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
   [ -n "$H" ] && HOST="$H"

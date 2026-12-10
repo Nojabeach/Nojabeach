@@ -71,12 +71,13 @@ printf 'IMG_SECRETO=%s\n' "$SECRETO" > "$DIR/.env"
 
 TS=$(command -v tailscale || true)
 [ -n "$TS" ] || TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-HOST="macmai.taild90d48.ts.net"
+HOST=""
 if [ -x "$TS" ]; then
   H=$("$TS" status --json 2>/dev/null | /usr/bin/python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
   [ -n "$H" ] && HOST="$H"
 fi
 
+[ -n "$HOST" ] || { echo "No he podido saber el nombre de este Mac en Tailscale. Abre Tailscale y repite."; exit 1; }
 echo "4/6 Dejando el servicio en marcha (arranca solo al iniciar sesión)…"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
